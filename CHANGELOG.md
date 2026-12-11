@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.1
+
+- **`/effort` updates the footer immediately.** cmdc's built-in `/effort` command writes the
+  live session effort without emitting `config_setting_changed`, so an event-only status line
+  kept the old value until the next request or configuration reload. The mod now reconciles
+  `cmd.getEffort()` every 250 ms while a footer session is active. The first probe only
+  establishes the baseline, unchanged values do not repaint, `undefined` never erases the
+  displayed effort, and hosts without the getter fall back to the previous event-driven
+  behaviour. Because repainting happens only when the live value itself changes, effort reported
+  by `model_request_end` is not overwritten by a stale probe.
+- 403 checks.
+
 ## 0.8.0
 
 - **The status line now fits the host's actual status-row budget.** cmdc 1.84+ gives the
