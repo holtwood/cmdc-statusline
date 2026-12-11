@@ -5,10 +5,12 @@
 
 **核实版本**：cmdc 1.88.2，2026-10-31（花费链路、事件字段与状态栏行仍于该版复核；
 mod API / hook / transcript 形状与 1.87.3 一致）。最早核实版本为 1.54.1（2026-09-16）。
+`/effort` 事件缺口与 `cmd.getEffort()` 行为另于 cmdc 1.94.0 复核（2026-12-11）。
 
-**取证方法**：宿主打包在 `dist/cli.mjs`（约 1.9MB 压缩单文件），按符号名搜即可：
+**取证方法**：宿主打包在 `dist/cli.mjs`（压缩单文件），按符号名搜即可：
 `model_request_end` / `estimateSessionCostUsd` / `getDisplayRates` /
-`toSessionUsage` / `createSessionRecorder` / `subagent_stop`。官方 mod 文档在
+`toSessionUsage` / `createSessionRecorder` / `subagent_stop` /
+`handleEffortCommand` / `recordEffortChange`。官方 mod 文档在
 `dist/bundled/mod-builder/reference/hooks-and-events.md`（字段级细节不全，
 以 cli.mjs 为准）。
 
@@ -95,6 +97,23 @@ mod API / hook / transcript 形状与 1.87.3 一致）。最早核实版本为 1
 - 自动压缩与 `/compact` 都走同一条 `summarizePreservingSkills` 路径；后者直接
   调 model client，**不触发 `model_request_start/end`**，所以不能指望用请求
   事件来发现压缩。
+
+## effort 的配置事件缺口
+
+- cmdc 1.94.0 的内置 `/effort`（无论带参数还是 picker）最终走
+  `recordEffortChange({model, effort})`：它只写 session config store 并追加
+  transcript 的 `{"type":"effort_change","effort":"…"}` 条目，**不发
+  `config_setting_changed`**。因此 mod 只监听该事件时，底栏要等下一次请求或配置重载。
+- `config_setting_changed` 仍会发，但来源主要是 mod API 自己的
+  `cmd.setEffort()` / `cmd.setModel()`，以及 `onRoundStart` 的配置重载 diff；
+  不能把它当成内置 `/effort` 的同步信号。
+- mod API 1.94.0 有同步 getter `cmd.getEffort()`（旧宿主可能没有）：它读 live
+  session config store。statusline 因此用 250ms 轻量 reconciliation 追它；
+  getter 返回 `undefined` 只表示当前模型没有显式 effort，不等于 provider 实际没有
+  默认 effort，所以只有拿到非空字符串时才覆盖底栏值。
+- `/model` 的 picker 路径同样直接调用 harness 的 `reconcileModelChange()`，也不靠
+  `config_setting_changed` 同步；若日后要修「切模型立即更新」，应优先评估 live getter
+  或 transcript 的 `model_change` 条目，而不是继续假设该事件存在。
 
 ## 速度（TTFT / 解码）
 

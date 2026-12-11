@@ -222,6 +222,7 @@ const UNTIMED_MAX_DELTAS = 2;
 const QUOTA_ENDPOINT = 'https://api.commandcode.ai/alpha/billing/credits';
 const QUOTA_TTL_MS = 120_000;
 const QUOTA_TIMEOUT_MS = 3000;
+const LIVE_EFFORT_POLL_MS = 250;
 
 // 慢仓库的自适应退避：放行间隔 = max(GIT_TTL_MS, GIT_BACKOFF × 上次实测耗时)，
 // 也就是「git 最多占 20% 的墙钟时间」。正常仓库永远被 5 秒地板罩住，行为与从前完全一致。
@@ -1282,6 +1283,9 @@ export default function (cmd: ModApi): void {
 	let firstTextAt = 0;
 	let textDeltas = 0;
 	let timer: NodeJS.Timeout | undefined;
+	let liveEffortTimer: NodeJS.Timeout | undefined;
+	let liveEffortProbeReady = false;
+	let lastLiveEffort: string | undefined;
 	// 账号窗口（5h / 周）：数据、错误码、抓取时刻、在途标记与轮询句柄
 	let quotaData: QuotaData | undefined;
 	let quotaError: string | undefined;
@@ -1804,6 +1808,42 @@ export default function (cmd: ModApi): void {
 		timer = undefined;
 	};
 
+	const syncLiveEffort = (): void => {
+		if (!sessionActive || !rendersFooter() || !flag('effort')) return;
+		let raw: unknown;
+		try {
+			raw = cmd.getEffort?.();
+		} catch {
+			return;
+		}
+		const effort = typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+		if (!liveEffortProbeReady) {
+			liveEffortProbeReady = true;
+			lastLiveEffort = effort;
+		} else {
+			if (effort === lastLiveEffort) return;
+			lastLiveEffort = effort;
+		}
+		if (effort === undefined || effort === session.snapshot.effort) return;
+		session.snapshot.effort = effort;
+		paint();
+	};
+
+	const startLiveEffortWatch = (): void => {
+		if (liveEffortTimer || !rendersFooter() || typeof cmd.getEffort !== 'function') return;
+		liveEffortTimer = setInterval(syncLiveEffort, LIVE_EFFORT_POLL_MS);
+		liveEffortTimer.unref?.();
+		syncLiveEffort();
+	};
+
+	const stopLiveEffortWatch = (): void => {
+		if (!liveEffortTimer) return;
+		clearInterval(liveEffortTimer);
+		liveEffortTimer = undefined;
+		liveEffortProbeReady = false;
+		lastLiveEffort = undefined;
+	};
+
 	const onResize = (): void => {
 		refresh();
 	};
@@ -1827,6 +1867,7 @@ export default function (cmd: ModApi): void {
 			session.snapshot.startedAt ??= Date.now();
 			seedFromKnownSources();
 			startTimer();
+			startLiveEffortWatch();
 			// 幂等：会话被替换时若 start 再次触发，避免监听器叠加
 			process.stdout.off('resize', onResize);
 			process.stdout.on('resize', onResize);
@@ -1837,6 +1878,7 @@ export default function (cmd: ModApi): void {
 		onSessionEnd: () => {
 			sessionActive = false;
 			stopTimer();
+			stopLiveEffortWatch();
 			stopQuota();
 			process.stdout.off('resize', onResize);
 			// 请求计时也归零：下一个会话不该继承上一个会话的起点
@@ -2037,7 +2079,7 @@ export default function (cmd: ModApi): void {
 			// effort 是按模型存的，换模型就得换值——配置里没有就清空，留着上一个模型的 effort 是错的
 			session.snapshot.effort = readUserConfig().reasoningEffort[data.value];
 		}
-		// /effort 改完立刻重画，不必等下一次 model_request_end 才更新
+		// config_setting_changed 覆盖 mod API / 配置重载路径；内置 /effort 无事件，由 live watch 补齐
 		if (data.setting === 'effort' && typeof data.value === 'string') {
 			session.snapshot.effort = data.value;
 		}

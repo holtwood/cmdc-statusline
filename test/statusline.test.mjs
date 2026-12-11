@@ -34,6 +34,14 @@ function checkClose(name, actual, expected, tolerance = 1e-12) {
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 25));
+const waitUntil = async (condition, timeoutMs = 1200) => {
+	const startedAt = Date.now();
+	while (!condition()) {
+		if (Date.now() - startedAt >= timeoutMs) return false;
+		await new Promise(resolve => setTimeout(resolve, 10));
+	}
+	return true;
+};
 const withFetch = async (impl, fn) => {
 	const real = globalThis.fetch;
 	globalThis.fetch = impl;
@@ -1415,6 +1423,42 @@ writeFileSync(join(projectDir, 'broken-session-id.meta.json'), '{not json');
 	await settle();
 	const line = strip(state.statuses.at(-1));
 	checkTrue('model switch drops the stale effort', !line.includes('low'), line);
+	state.restore();
+}
+
+// 真实 /effort 路径（cmdc 1.94 逆向确认）：内置命令直接改 live session effort，
+// 不发 config_setting_changed；mod 只能拿 cmd.getEffort() 追上新值。
+{
+	const {api, state} = makeStub();
+	let liveEffort = 'max';
+	api.getEffort = () => liveEffort;
+	ns.default(api);
+	state.setFlagValue('refresh', '0');
+	state.setFlagValue('git', false);
+	state.hooks.onSessionStart({source: 'startup', sessionId: 'live-effort-session-id'});
+	await useBaselineUsage(state);
+	await settle();
+
+	state.events.model_request_end[0]({
+		type: 'model_request_end',
+		model: 'deepseek/deepseek-v4.1-flash',
+		effort: 'high',
+		usage: {inputTokens: 31537, outputTokens: 0, cacheReadTokens: 7168, cacheWriteTokens: 0},
+	});
+	await settle();
+	const paintsBeforeQuietPeriod = state.statuses.length;
+	await new Promise(resolve => setTimeout(resolve, 300));
+	check('unchanged live effort does not repaint', state.statuses.length, paintsBeforeQuietPeriod);
+	checkTrue(
+		'request-reported effort wins while live effort is unchanged',
+		strip(state.statuses.at(-1)).includes('│ high │'),
+		strip(state.statuses.at(-1)),
+	);
+
+	liveEffort = 'low';
+	// 不触发 config_setting_changed：这正是宿主内置 /effort 的路径
+	const repainted = await waitUntil(() => strip(state.statuses.at(-1)).includes('│ low │'));
+	checkTrue('live effort change repaints without an event', repainted, strip(state.statuses.at(-1)));
 	state.restore();
 }
 
